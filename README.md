@@ -1,6 +1,8 @@
 # CuteManga-nx2
  
 manga and comic reader for Nintendo Switch 2.
+<img width="1920" height="1080" alt="2026121017080900-5810C70A9E0127CE992A8D9DBD9C8814L" src="https://github.com/user-attachments/assets/f16347cd-98be-4245-a5e1-6e89067ab91e" />
+<img width="1920" height="1080" alt="2026121017053400-5810C70A9E0127CE992A8D9DBD9C8814L" src="https://github.com/user-attachments/assets/db216dab-96be-4320-ba37-e173211aea0a" />
 
 
 How to use
