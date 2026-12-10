@@ -2,106 +2,31 @@
 #include <unistd.h>
 #include <switch.h>
 #include <dirent.h>
-#endif 
+#endif
 #ifndef __SWITCH__
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
-
-//test
-
 #include <SDL.h>
-#include <SDL_thread.h>
 #include <SDL_image.h>
 #include <SDL_ttf.h>
-#include <iostream>
-#include <string>
-#include <curl/curl.h>
 #include <algorithm>
-#include <math.h> 
-
-#include <errno.h>
-#include <sys/stat.h>
-#include <stdio.h>
-#include <string>
 #include <cmath>
-#include <iostream>
-#include <math.h>  
-#include <Vector>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
 #include <dirent.h>
 
-// Empty strings are invalid.
-#ifdef __SWITCH__
-SwkbdTextCheckResult Keyboard_ValidateText(char *string, size_t size) {
-	if (strcmp(string, "") == 0) {
-		strncpy(string, "The name cannot be empty.", size);
-		return SwkbdTextCheckResult_Bad;
-	}
-
-	return SwkbdTextCheckResult_OK;
-}
-
-const char *Keyboard_GetText(const char *guide_text, const char *initial_text) {
-	Result ret = 0;
-	SwkbdConfig swkbd;
-	static char input_string[256];
-
-	if (R_FAILED(ret = swkbdCreate(&swkbd, 0))) {
-		swkbdClose(&swkbd);
-		return "";
-	}
-
-	swkbdConfigMakePresetDefault(&swkbd);
-
-	if (strlen(guide_text) != 0)
-		swkbdConfigSetGuideText(&swkbd, guide_text);
-
-	if (strlen(initial_text) != 0)
-		swkbdConfigSetInitialText(&swkbd, initial_text);
-
-	swkbdConfigSetTextCheckCallback(&swkbd, Keyboard_ValidateText);
-
-	if (R_FAILED(ret = swkbdShow(&swkbd, input_string, sizeof(input_string)))) {
-		swkbdClose(&swkbd);
-		return "";
-	}
-
-	swkbdClose(&swkbd);
-	return input_string;
-}
-#endif 
-
-
-
-
-bool	isFileExist(const char *file)
-{
-	struct stat	st = { 0 };
-
-	if (stat(file, &st) == -1) {
-		return (false);
-	}
-
-	return (true);
-}
-
-//////////////////////////////////aqu� empieza el pc.
-//Screen dimension constants
 const int SCREEN_WIDTH = 1280;
 const int SCREEN_HEIGHT = 720;
+
 enum states { selectmanga, readmanga };
 int statenow = selectmanga;
-std::string  urltodownload = "";
-int porcendown = 0;
-int sizeestimated = 0;
-std::string temporallink = "";
-bool ahorro = false;
-int cancelcurl = 0;
-bool preview = false;
-int searchchapter = 0;
+
 int selectchapter = 0;
 int selectpage = 0;
-float neutralsize = 1;
 int widthnew = 0;
 int heightnew = 0;
 int cascademode = 0;
@@ -110,244 +35,232 @@ bool existfoldermain = true;
 int basexmain = 20;
 int baseymain = 20;
 bool cascadeactivated = false;
-//Texture wrapper class
+
+// Settings (saved to sdmc:/CuteManga/settings.cfg)
+int zoomStepPercent = 10;   // 5% ~ 50%
+int panSpeed = 15;          // 5 ~ 60 px per frame (Sticks)
+int touchDragPercent = 100; // 50% ~ 300% (Touch drag distance multiplier)
+bool showZoomHud = true;    // Show/hide bottom-right zoom badge & magnifier
+
+bool settingsMenu = false;
+int settingsCursor = 0;     // 0: Zoom Step, 1: Stick Move, 2: Touch Drag, 3: Show Zoom HUD
+
+const float MIN_ZOOM = 1.0f; // Never zoom below 100%
+const float MAX_ZOOM = 2.0f;
+const Uint32 DOUBLE_TAP_MS = 350;
+const Uint32 HOLD_THRESHOLD_MS = 180;
+
+std::map<std::string, int> folderBookmarks;
+
+void loadSettings(const std::string& path)
+{
+	FILE* fp = fopen(path.c_str(), "r");
+	if (!fp) return;
+	char line[128];
+	while (fgets(line, sizeof(line), fp))
+	{
+		int val = 0;
+		if (sscanf(line, "zoom_step=%d", &val) == 1)
+		{
+			if (val >= 5 && val <= 50) zoomStepPercent = val;
+		}
+		else if (sscanf(line, "pan_speed=%d", &val) == 1)
+		{
+			if (val >= 5 && val <= 60) panSpeed = val;
+		}
+		else if (sscanf(line, "touch_drag=%d", &val) == 1)
+		{
+			if (val >= 50 && val <= 300) touchDragPercent = val;
+		}
+		else if (sscanf(line, "show_zoom_hud=%d", &val) == 1)
+		{
+			showZoomHud = (val != 0);
+		}
+	}
+	fclose(fp);
+}
+
+void saveSettings(const std::string& path)
+{
+	FILE* fp = fopen(path.c_str(), "w");
+	if (!fp) return;
+	fprintf(fp, "zoom_step=%d\n", zoomStepPercent);
+	fprintf(fp, "pan_speed=%d\n", panSpeed);
+	fprintf(fp, "touch_drag=%d\n", touchDragPercent);
+	fprintf(fp, "show_zoom_hud=%d\n", showZoomHud ? 1 : 0);
+	fclose(fp);
+}
+
+void loadBookmarks(const std::string& path)
+{
+	folderBookmarks.clear();
+	FILE* fp = fopen(path.c_str(), "r");
+	if (!fp) return;
+	char line[512];
+	while (fgets(line, sizeof(line), fp))
+	{
+		size_t len = strlen(line);
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+		{
+			line[--len] = '\0';
+		}
+		char* eq = strrchr(line, '=');
+		if (eq && eq != line)
+		{
+			*eq = '\0';
+			int page = atoi(eq + 1);
+			if (page >= 0)
+			{
+				folderBookmarks[std::string(line)] = page;
+			}
+		}
+	}
+	fclose(fp);
+}
+
+void saveBookmarks(const std::string& path)
+{
+	FILE* fp = fopen(path.c_str(), "w");
+	if (!fp) return;
+	for (std::map<std::string, int>::const_iterator it = folderBookmarks.begin(); it != folderBookmarks.end(); ++it)
+	{
+		fprintf(fp, "%s=%d\n", it->first.c_str(), it->second);
+	}
+	fclose(fp);
+}
+
 class LTexture
 {
 public:
-	//Initializes variables
 	LTexture();
-
-	//Deallocates memory
 	~LTexture();
 
-	//Loads image at specified path
-	bool loadFromFile(std::string path);
-	bool loadFromFileCustom(std::string path,int h, int w);
-	//Creates image from font string
-	bool loadFromRenderedText(TTF_Font *fuente, std::string textureText, SDL_Color textColor);
-	//Creates image from font string
-	bool loadFromRenderedTextWrap(TTF_Font *fuente, std::string textureText, SDL_Color textColor, Uint32 size);
-	//Deallocates texture
+	bool loadFromFile(const std::string& path);
+	bool loadFromRenderedText(TTF_Font* fuente, const std::string& textureText, SDL_Color textColor);
 	void free();
 
-	//Set color modulation
-	void setColor(Uint8 red, Uint8 green, Uint8 blue);
+	void render(int x, int y, SDL_Rect* clip = NULL);
+	void customrenderF(float x, float y, float w, float h, SDL_Rect* clip = NULL);
 
-	//Set blending
-	void setBlendMode(SDL_BlendMode blending);
-
-	//Set alpha modulation
-	void setAlpha(Uint8 alpha);
-
-	//Renders texture at given point
-	void render(int x, int y, SDL_Rect* clip = NULL, double angle = 0.0, SDL_Point* center = NULL, SDL_RendererFlip flip = SDL_FLIP_NONE);
-	//Renders texture at given point
-	void customrender(int x, int y,int w,int h, SDL_Rect* clip = NULL, double angle = 0.0, SDL_Point* center = NULL, SDL_RendererFlip flip = SDL_FLIP_NONE);
-
-	//Gets image dimensions
-	int getWidth();
-	int getHeight();
+	int getWidth() const;
+	int getHeight() const;
 
 private:
-	//The actual hardware texture
 	SDL_Texture* mTexture;
-
-	//Image dimensions
 	int mWidth;
 	int mHeight;
 };
 
-//Frees media and shuts down SDL
-void close();
+class CachedText
+{
+public:
+	void render(TTF_Font* font, const std::string& text, SDL_Color color, int x, int y)
+	{
+		if (!font || text.empty()) return;
+		if (mFont != font || mText != text ||
+			mColor.r != color.r || mColor.g != color.g || mColor.b != color.b || mColor.a != color.a)
+		{
+			mFont = font;
+			mText = text;
+			mColor = color;
+			mTex.loadFromRenderedText(font, text, color);
+		}
+		mTex.render(x, y);
+	}
 
-//The window we'll be rendering to
+	int getWidth(TTF_Font* font, const std::string& text, SDL_Color color)
+	{
+		if (!font || text.empty()) return 0;
+		if (mFont != font || mText != text ||
+			mColor.r != color.r || mColor.g != color.g || mColor.b != color.b || mColor.a != color.a)
+		{
+			mFont = font;
+			mText = text;
+			mColor = color;
+			mTex.loadFromRenderedText(font, text, color);
+		}
+		return mTex.getWidth();
+	}
+
+	void free()
+	{
+		mTex.free();
+		mText.clear();
+		mFont = NULL;
+	}
+
+private:
+	LTexture mTex;
+	TTF_Font* mFont = NULL;
+	std::string mText;
+	SDL_Color mColor = { 0, 0, 0, 0 };
+};
+
 SDL_Window* gWindow = NULL;
-
-//The window renderer
 SDL_Renderer* gRenderer = NULL;
 
-//Globally used font
-TTF_Font *gFont = NULL;
-TTF_Font *gFontcapit = NULL;
-TTF_Font *gFont2 = NULL;
-TTF_Font *gFont3 = NULL;
-//Rendered texture
-LTexture gTextTexture;
+TTF_Font* gFont = NULL;
+TTF_Font* gFontcapit = NULL;
+TTF_Font* gFont2 = NULL;
+TTF_Font* gFont3 = NULL;
+
 LTexture Farest;
 LTexture Heart;
 LTexture Pagemanga;
 LTexture lupa;
-LTexture TPreview;
+
+CachedText uiLines[16];
+CachedText listTextCache[64];
 
 std::vector<LTexture> arraypage;
-LTexture::LTexture()
-{
-	//Initialize
-	mTexture = NULL;
-	mWidth = 0;
-	mHeight = 0;
-}
+std::vector<std::string> arraymain;
+std::vector<std::string> arraychapter;
+
+LTexture::LTexture() : mTexture(NULL), mWidth(0), mHeight(0) {}
 
 LTexture::~LTexture()
 {
-	//Deallocate
 	free();
 }
 
-bool LTexture::loadFromFile(std::string path)
+bool LTexture::loadFromFile(const std::string& path)
 {
-	//Get rid of preexisting texture
 	free();
-
-	//The final texture
-	SDL_Texture* newTexture = NULL;
-
-	//Load image at specified path
-	SDL_Surface* loadedSurface = IMG_Load((path.c_str()));
-	if (loadedSurface == NULL)
+	SDL_Surface* loadedSurface = IMG_Load(path.c_str());
+	if (loadedSurface != NULL)
 	{
-		printf("Unable to load image %s! SDL_image Error: %s\n", path.c_str(), IMG_GetError());
-	}
-	else
-	{
-		//Color key image
 		SDL_SetColorKey(loadedSurface, SDL_TRUE, SDL_MapRGB(loadedSurface->format, 0, 0xFF, 0xFF));
-
-		//Create texture from surface pixels
-		newTexture = SDL_CreateTextureFromSurface(gRenderer, loadedSurface);
-		if (newTexture == NULL)
+		mTexture = SDL_CreateTextureFromSurface(gRenderer, loadedSurface);
+		if (mTexture != NULL)
 		{
-			printf("Unable to create texture from %s! SDL Error: %s\n", path.c_str(), SDL_GetError());
-		}
-		else
-		{
-			//Get image dimensions
 			mWidth = loadedSurface->w;
 			mHeight = loadedSurface->h;
 		}
-
-		//Get rid of old loaded surface
 		SDL_FreeSurface(loadedSurface);
 	}
-
-	//Return success
-	mTexture = newTexture;
 	return mTexture != NULL;
 }
 
-
-bool LTexture::loadFromFileCustom(std::string path, int h, int w)
+bool LTexture::loadFromRenderedText(TTF_Font* fuente, const std::string& textureText, SDL_Color textColor)
 {
-	//Get rid of preexisting texture
 	free();
-
-	//The final texture
-	SDL_Texture* newTexture = NULL;
-
-	//Load image at specified path
-	SDL_Surface* loadedSurface = IMG_Load(path.c_str());
-	if (loadedSurface == NULL)
-	{
-		printf("Unable to load image %s! SDL_image Error: %s\n", path.c_str(), IMG_GetError());
-	}
-	else
-	{
-		//Color key image
-		SDL_SetColorKey(loadedSurface, SDL_TRUE, SDL_MapRGB(loadedSurface->format, 0, 0xFF, 0xFF));
-
-		//Create texture from surface pixels
-		newTexture = SDL_CreateTextureFromSurface(gRenderer, loadedSurface);
-		if (newTexture == NULL)
-		{
-			printf("Unable to create texture from %s! SDL Error: %s\n", path.c_str(), SDL_GetError());
-		}
-		else
-		{
-			//Get image dimensions
-			mWidth = w;
-			mHeight = h;
-		}
-
-		//Get rid of old loaded surface
-		SDL_FreeSurface(loadedSurface);
-	}
-
-	//Return success
-	mTexture = newTexture;
-	return mTexture != NULL;
-}
-bool LTexture::loadFromRenderedText(TTF_Font *fuente, std::string textureText, SDL_Color textColor)
-{
-	//Get rid of preexisting texture
-	free();
-
-	//Render text surface
+	if (!fuente) return false;
 	SDL_Surface* textSurface = TTF_RenderText_Blended(fuente, textureText.c_str(), textColor);
-
-	if (textSurface == NULL)
+	if (textSurface != NULL)
 	{
-		printf("Unable to render text surface! SDL_ttf Error: %s\n", TTF_GetError());
-	}
-	else
-	{
-		//Create texture from surface pixels
 		mTexture = SDL_CreateTextureFromSurface(gRenderer, textSurface);
-		if (mTexture == NULL)
+		if (mTexture != NULL)
 		{
-			printf("Unable to create texture from rendered text! SDL Error: %s\n", SDL_GetError());
-		}
-		else
-		{
-			//Get image dimensions
 			mWidth = textSurface->w;
 			mHeight = textSurface->h;
 		}
-
-		//Get rid of old surface
 		SDL_FreeSurface(textSurface);
 	}
-
-	//Return success
-	return mTexture != NULL;
-}
-bool LTexture::loadFromRenderedTextWrap(TTF_Font *fuente, std::string textureText, SDL_Color textColor, Uint32 size)
-{
-	//Get rid of preexisting texture
-	free();
-
-	//Render text surface
-	SDL_Surface* textSurface = TTF_RenderUTF8_Blended_Wrapped(fuente, textureText.c_str(), textColor,size);
-
-	if (textSurface == NULL)
-	{
-		printf("Unable to render text surface! SDL_ttf Error: %s\n", TTF_GetError());
-	}
-	else
-	{
-		//Create texture from surface pixels
-		mTexture = SDL_CreateTextureFromSurface(gRenderer, textSurface);
-		if (mTexture == NULL)
-		{
-			printf("Unable to create texture from rendered text! SDL Error: %s\n", SDL_GetError());
-		}
-		else
-		{
-			//Get image dimensions
-			mWidth = textSurface->w;
-			mHeight = textSurface->h;
-		}
-
-		//Get rid of old surface
-		SDL_FreeSurface(textSurface);
-	}
-
-	//Return success
 	return mTexture != NULL;
 }
 
 void LTexture::free()
 {
-	//Free texture if it exists
 	if (mTexture != NULL)
 	{
 		SDL_DestroyTexture(mTexture);
@@ -357,1481 +270,1119 @@ void LTexture::free()
 	}
 }
 
-void LTexture::setColor(Uint8 red, Uint8 green, Uint8 blue)
+void LTexture::render(int x, int y, SDL_Rect* clip)
 {
-	//Modulate texture rgb
-	SDL_SetTextureColorMod(mTexture, red, green, blue);
-}
-
-void LTexture::setBlendMode(SDL_BlendMode blending)
-{
-	//Set blending function
-	SDL_SetTextureBlendMode(mTexture, blending);
-}
-
-void LTexture::setAlpha(Uint8 alpha)
-{
-	//Modulate texture alpha
-	SDL_SetTextureAlphaMod(mTexture, alpha);
-}
-
-void LTexture::render(int x, int y, SDL_Rect* clip, double angle, SDL_Point* center, SDL_RendererFlip flip)
-{
-	//Set rendering space and render to screen
+	if (!mTexture) return;
 	SDL_Rect renderQuad = { x, y, mWidth, mHeight };
-
-	//Set clip rendering dimensions
 	if (clip != NULL)
 	{
 		renderQuad.w = clip->w;
 		renderQuad.h = clip->h;
 	}
-
-	//Render to screen
-	SDL_RenderCopyEx(gRenderer, mTexture, clip, &renderQuad, angle, center, flip);
+	SDL_RenderCopy(gRenderer, mTexture, clip, &renderQuad);
 }
-void LTexture::customrender(int x, int y, int w,int h, SDL_Rect* clip, double angle, SDL_Point* center, SDL_RendererFlip flip)
+
+void LTexture::customrenderF(float x, float y, float w, float h, SDL_Rect* clip)
 {
-	//Set rendering space and render to screen
-	SDL_Rect renderQuad = { x, y, w,h };
-
-	//Set clip rendering dimensions
-	if (clip != NULL)
-	{
-		renderQuad.w = clip->w;
-		renderQuad.h = clip->h;
-	}
-
-	//Render to screen
-	SDL_RenderCopyEx(gRenderer, mTexture, clip, &renderQuad, angle, center, flip);
+	if (!mTexture) return;
+	SDL_FRect renderQuad = { x, y, w, h };
+	SDL_RenderCopyF(gRenderer, mTexture, clip, &renderQuad);
 }
 
-int LTexture::getWidth()
-{
-	return mWidth;
-}
-
-int LTexture::getHeight()
-{
-	return mHeight;
-}
-
-
-
-
+int LTexture::getWidth() const { return mWidth; }
+int LTexture::getHeight() const { return mHeight; }
 
 void close()
 {
-	//Free loaded images
-	gTextTexture.free();
+	for (int i = 0; i < 16; i++) uiLines[i].free();
+	for (int i = 0; i < 64; i++) listTextCache[i].free();
+
 	Farest.free();
 	Heart.free();
-	TPreview.free();
 	Pagemanga.free();
 	lupa.free();
-	for (int x = 0; x < arraypage.size(); x++)
+
+	for (size_t x = 0; x < arraypage.size(); x++)
 	{
 		arraypage[x].free();
 	}
-	//Free global font
-	TTF_CloseFont(gFont);
-	gFont = NULL;
+	arraypage.clear();
 
-	TTF_CloseFont(gFontcapit);
-	gFontcapit = NULL;
-	TTF_CloseFont(gFont2);
-	gFont2 = NULL;
-	TTF_CloseFont(gFont3);
-	gFont3 = NULL;
-	//Destroy window	
-	SDL_DestroyRenderer(gRenderer);
-	SDL_DestroyWindow(gWindow);
-	gWindow = NULL;
-	gRenderer = NULL;
+	if (gFont) { TTF_CloseFont(gFont); gFont = NULL; }
+	if (gFontcapit) { TTF_CloseFont(gFontcapit); gFontcapit = NULL; }
+	if (gFont2) { TTF_CloseFont(gFont2); gFont2 = NULL; }
+	if (gFont3) { TTF_CloseFont(gFont3); gFont3 = NULL; }
 
-	//Quit SDL subsystems
+	if (gRenderer) { SDL_DestroyRenderer(gRenderer); gRenderer = NULL; }
+	if (gWindow) { SDL_DestroyWindow(gWindow); gWindow = NULL; }
+
 	TTF_Quit();
 	IMG_Quit();
 	SDL_Quit();
 }
 
-static size_t WriteCallback(void *contents, size_t size, size_t nmemb, void *userp)
+static void clampPanF(float w, float h, float& bx, float& by, bool isCascade, float zoomScale, float totalCascadeH = 0.0f)
 {
-	((std::string*)userp)->append((char*)contents, size * nmemb);
-	return size * nmemb;
-}
-size_t write_data(void *ptr, size_t size, size_t nmemb, FILE *stream) {
-	size_t written = fwrite(ptr, size, nmemb, stream);
-	return written;
-}
-
-
-void replace(std::string& subject, const std::string& search,
-	const std::string& replace) {
-	size_t pos = 0;
-	while ((pos = subject.find(search, pos)) != std::string::npos) {
-		subject.replace(pos, search.length(), replace);
-		pos += replace.length();
-	}
-}
-
-
-void mayus(std::string &s)
-{
-	bool cap = true;
-
-	for (unsigned int i = 0; i <= s.length(); i++)
+	if (w > (float)SCREEN_WIDTH)
 	{
-		if (isalpha(s[i]) && cap == true)
-		{
-			s[i] = toupper(s[i]);
-			cap = false;
-		}
-		else if (isspace(s[i]))
-		{
-			cap = true;
-		}
+		float maxX = (w - (float)SCREEN_WIDTH) * 0.5f;
+		if (bx > maxX) bx = maxX;
+		if (bx < -maxX) bx = -maxX;
 	}
-}
-int progress_func(void* ptr, double TotalToDownload, double NowDownloaded,
-	double TotalToUpload, double NowUploaded)
-{
-
-
-	// ensure that the file to be downloaded is not empty
-	// because that would cause a division by zero error later on
-	if (TotalToDownload <= 0.0) {
-		return 0;
-	}
-
-	// how wide you want the progress meter to be
-	int totaldotz = 20;
-	double fractiondownloaded = NowDownloaded / TotalToDownload;
-	// part of the progressmeter that's already "full"
-	int dotz = round(fractiondownloaded * totaldotz);
-
-	// create the "meter"
-	int ii = 0;
-	porcendown = fractiondownloaded * 100;
-	sizeestimated = TotalToDownload;
-	printf("%3.0f%% [", fractiondownloaded * 100);
-	// part  that's full already
-	for (; ii < dotz; ii++) {
-		printf("=");
-	}
-	// remaining part (spaces)
-	for (; ii < 20; ii++) {
-		printf(" ");
-	}
-	// and back to line begin - do not forget the fflush to avoid output buffering problems!
-	printf("]\r");
-	fflush(stdout);
-	// if you don't return 0, the transfer will be aborted - see the documentation
-	if (cancelcurl == 1)
+	else if (zoomScale > 1.001f)
 	{
-		return 1;
-	}
-
-	return 0;
-
-}
-
-std::string gethtml(std::string enlace)
-{
-
-	CURL *curl;
-	CURLcode res;
-	std::string Buffer;
-
-	curl = curl_easy_init();
-	if (curl) {
-
-		curl_easy_setopt(curl, CURLOPT_URL, enlace.c_str());
-		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/74.0.3729.169 Safari/537.36");
-		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &Buffer);
-		res = curl_easy_perform(curl);
-		curl_easy_cleanup(curl);
-		return Buffer;
-	}
-}
-void downloadfile(std::string enlace, std::string directorydown)
-{
-	
-	CURL *curl;
-	FILE *fp;
-	CURLcode res;
-
-	curl = curl_easy_init();
-	if (curl) {
-
-		fp = fopen(directorydown.c_str(), "wb");
-		curl_easy_setopt(curl, CURLOPT_URL, enlace.c_str());
-		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/74.0.3729.169 Safari/537.36");
-		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_data);
-		curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
-		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-		// Install the callback function
-		curl_easy_setopt(curl, CURLOPT_PROGRESSFUNCTION, progress_func);
-		res = curl_easy_perform(curl);
-		/* always cleanup */
-		curl_easy_cleanup(curl);
-		fclose(fp);
-	}
-}
-
-
-
-
-std::vector<std::string> arraymain;
-std::vector<std::string> arraychapter;
-
-
-
-
-int main(int argc, char **argv)
-
-{
-#ifdef __SWITCH__
-	romfsInit();
-	socketInitializeDefault();
-	nxlinkStdio();
-
-#endif 
-	int basex = 0;
-	int basey = 0;
-
-	
-	
-	
-	
-	//Start up SDL and create window
-	//Initialize SDL
-	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0)
-	{
-		printf("SDL could not initialize! SDL Error: %s\n", SDL_GetError());
-
+		float maxX = ((float)SCREEN_WIDTH - w) * 0.5f;
+		if (bx > maxX) bx = maxX;
+		if (bx < -maxX) bx = -maxX;
 	}
 	else
 	{
-		//Set texture filtering to linear
-		if (!SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"))
-		{
-			printf("Warning: Linear texture filtering not enabled!");
-		}
+		bx = 0.0f;
+	}
 
-		//Create window
+	if (!isCascade)
+	{
+		if (h > (float)SCREEN_HEIGHT)
+		{
+			if (by > 0.0f) by = 0.0f;
+			if (by < (float)SCREEN_HEIGHT - h) by = (float)SCREEN_HEIGHT - h;
+		}
+		else
+		{
+			by = 0.0f;
+		}
+	}
+	else
+	{
+		if (by > 0.0f) by = 0.0f;
+		if (totalCascadeH > (float)SCREEN_HEIGHT && by < (float)SCREEN_HEIGHT - totalCascadeH)
+		{
+			by = (float)SCREEN_HEIGHT - totalCascadeH;
+		}
+	}
+}
+
+static bool isSupportedImage(const std::string& name)
+{
+	const char* exts[] = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".JPG", ".JPEG", ".PNG", ".WEBP" };
+	for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++)
+	{
+		if (name.find(exts[i]) != std::string::npos) return true;
+	}
+	return false;
+}
+
+int main(int argc, char** argv)
+{
+	(void)argc;
+	(void)argv;
+
+#ifdef __SWITCH__
+	romfsInit();
+#endif
+
+	float targetBaseX = 0.0f;
+	float targetBaseY = 0.0f;
+	float renderBaseX = 0.0f;
+	float renderBaseY = 0.0f;
+
+#ifdef __SWITCH__
+	Uint32 sdlFlags = SDL_INIT_VIDEO;
+#else
+	Uint32 sdlFlags = SDL_INIT_VIDEO | SDL_INIT_JOYSTICK;
+#endif
+
+	if (SDL_Init(sdlFlags) >= 0)
+	{
+		// Best available texture filtering (anisotropic / trilinear) to reduce line shimmer when zooming
+		if (!SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "2"))
+		{
+			SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+		}
 #ifdef __SWITCH__
 		gWindow = SDL_CreateWindow("sdl2_gles2", 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0);
 #else
 		gWindow = SDL_CreateWindow("CuteManga", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, SCREEN_WIDTH, SCREEN_HEIGHT, SDL_WINDOW_SHOWN);
-#endif // SWITCH
-
-		
-		if (gWindow == NULL)
+#endif
+		if (gWindow != NULL)
 		{
-			printf("Window could not be created! SDL Error: %s\n", SDL_GetError());
-
-		}
-		else
-		{
-			//Create vsynced renderer for window
-			gRenderer = SDL_CreateRenderer(gWindow, 0, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-			if (gRenderer == NULL)
+			gRenderer = SDL_CreateRenderer(gWindow, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+			if (gRenderer != NULL)
 			{
-				printf("Renderer could not be created! SDL Error: %s\n", SDL_GetError());
-
-			}
-			else
-			{
-				//Initialize renderer color
 				SDL_SetRenderDrawColor(gRenderer, 0xFF, 0xFF, 0xFF, 0xFF);
-
-				//Initialize PNG loading
-				int imgFlags = IMG_INIT_PNG;
-				if (!(IMG_Init(imgFlags) & imgFlags))
-				{
-					printf("SDL_image could not initialize! SDL_image Error: %s\n", IMG_GetError());
-
-				}
-
-				//Initialize SDL_ttf
-				if (TTF_Init() == -1)
-				{
-					printf("SDL_ttf could not initialize! SDL_ttf Error: %s\n", TTF_GetError());
-
-				}
+				IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG | IMG_INIT_WEBP);
+				TTF_Init();
 			}
 		}
 	}
 
-
-
-	
-
 #ifdef __SWITCH__
-
 	gFont = TTF_OpenFont("romfs:/lazy.ttf", 16);
 	gFont2 = TTF_OpenFont("romfs:/lazy2.ttf", 150);
 	gFontcapit = TTF_OpenFont("romfs:/lazy2.ttf", 100);
 	gFont3 = TTF_OpenFont("romfs:/lazy2.ttf", 40);
 
-	
 	lupa.loadFromFile("romfs:/lupa.png");
 	Heart.loadFromFile("romfs:/heart.png");
 	Farest.loadFromFile("romfs:/texture.png");
-	//std::string foldercomic = "sdmc:/Kaguya Wants to be Confessed/";
 	std::string foldermain = "sdmc:/CuteManga/";
 #else
-	gFont = TTF_OpenFont("C:\\respaldo2017\\C++\\test\\Debug\\lazy.ttf", 16);
-	gFont2 = TTF_OpenFont("C:\\respaldo2017\\C++\\test\\Debug\\lazy2.ttf", 150);
-	gFontcapit = TTF_OpenFont("C:\\respaldo2017\\C++\\test\\Debug\\lazy2.ttf", 100);
-	gFont3 = TTF_OpenFont("C:\\respaldo2017\\C++\\test\\Debug\\lazy2.ttf", 40);
-	Heart.loadFromFile("C:/respaldo2017/C++/CuteManga/Debug/heart.png");
-	Farest.loadFromFile("C:/respaldo2017/C++/CuteManga/Debug/texture.png");
-	lupa.loadFromFile("C:/respaldo2017/C++/CuteManga/Debug/lupa.png");
-	//std::string foldercomic = "C:/respaldo2017/C++/CuteManga/Debug/Kaguya Wants to be Confessed/";
-	std::string foldermain = "C:/respaldo2017/C++/CuteManga/Debug/";
-	
-#endif // SWITCH
+	gFont = TTF_OpenFont("romfs/lazy.ttf", 16);
+	gFont2 = TTF_OpenFont("romfs/lazy2.ttf", 150);
+	gFontcapit = TTF_OpenFont("romfs/lazy2.ttf", 100);
+	gFont3 = TTF_OpenFont("romfs/lazy2.ttf", 40);
+	Heart.loadFromFile("romfs/heart.png");
+	Farest.loadFromFile("romfs/texture.png");
+	lupa.loadFromFile("romfs/lupa.png");
+	std::string foldermain = "./CuteManga/";
+#endif
 
-	
+	std::string settingsPath = foldermain + "settings.cfg";
+	std::string bookmarksPath = foldermain + "bookmarks.cfg";
+	loadSettings(settingsPath);
+	loadBookmarks(bookmarksPath);
 
 	arraymain.clear();
-	DIR *dirmain;
-	struct dirent *entmain;
-	if ((dirmain = opendir(foldermain.c_str())) != NULL) {
-		/* print all the files and directories within directory */
-		while ((entmain = readdir(dirmain)) != NULL) {
+	DIR* dirmain;
+	struct dirent* entmain;
+	if ((dirmain = opendir(foldermain.c_str())) != NULL)
+	{
+		while ((entmain = readdir(dirmain)) != NULL)
+		{
 			if (strcmp(entmain->d_name, ".") == 0 || strcmp(entmain->d_name, "..") == 0)
 				continue;
 			if (entmain->d_type == DT_DIR)
 			{
-				printf("%s\n", entmain->d_name);
-
-				std::string namefile(entmain->d_name);
-
-				arraymain.push_back(namefile);
+				arraymain.push_back(std::string(entmain->d_name));
 			}
 		}
-		std::sort(arraymain.begin(),arraymain.end()); //Use the start and end like this
+		std::sort(arraymain.begin(), arraymain.end());
 		closedir(dirmain);
 	}
-	else {
+	else
+	{
 		existfoldermain = false;
-		/* could not open directory */
-		//perror("");
-		//return EXIT_FAILURE;
 	}
-	
-
 
 	bool cascade = false;
-	int cascadesize = 0;
 	bool separation = false;
 	bool adjust = true;
-	int speed = 15;
-	int zoom = 1;
-	SDL_Color textColor = { 50, 50, 50 };
+	float targetZoom = 1.0f;
+	float displayZoom = 1.0f;
+	SDL_Color textColor = { 50, 50, 50, 255 };
 
-	
-	//Main loop flag
+	// Button timers (short tap vs smooth continuous hold)
+	Uint32 lastZrTapTime = 0;
+	bool zrWasMaxBeforeTap = false;
+	Uint32 zrHoldStartTime = 0;
+	bool zrContinuousActive = false;
+
+	Uint32 zlHoldStartTime = 0;
+	bool zlContinuousActive = false;
+
+	// Touch gesture & inertial glide state
+	int touchMode = 0; // 0: none, 1: 1-finger drag, 2: 2-finger pinch/drag, 3: 3-finger swipe
+	bool touchCooldown = false;
+	u32 activeFingerId = 0;
+	float prevTouchX = 0.0f;
+	float prevTouchY = 0.0f;
+	float smoothPinchDist = 0.0f;
+	float smoothPinchMidX = 0.0f;
+	float smoothPinchMidY = 0.0f;
+	float threeFingerStartX = 0.0f;
+	bool threeFingerTriggered = false;
+	float velX = 0.0f;
+	float velY = 0.0f;
+
+	Uint32 lastFrameTicks = SDL_GetTicks();
 	int quit = 0;
-
-	//Event handler
 	SDL_Event e;
+
 #ifdef __SWITCH__
-	for (int i = 0; i < 2; i++) {
-		if (SDL_JoystickOpen(i) == NULL) {
-			SDL_Log("SDL_JoystickOpen: %s\n", SDL_GetError());
-			SDL_Quit();
-			return -1;
+	padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+	PadState pad;
+	padInitializeDefault(&pad);
+	hidInitializeTouchScreen();
+#endif
+
+	auto switchPage = [&](int newPage) {
+		if (arraychapter.empty()) return;
+		if (newPage < 0) newPage = 0;
+		if (newPage >= (int)arraychapter.size()) newPage = (int)arraychapter.size() - 1;
+		selectpage = newPage;
+
+		if (!arraymain.empty() && selectchapter >= 0 && selectchapter < (int)arraymain.size())
+		{
+			folderBookmarks[arraymain[selectchapter]] = selectpage;
+			saveBookmarks(bookmarksPath);
 		}
-	}
 
+		targetZoom = 1.0f;
+		displayZoom = 1.0f;
+		targetBaseX = 0.0f;
+		targetBaseY = 0.0f;
+		renderBaseX = 0.0f;
+		renderBaseY = 0.0f;
+		velX = 0.0f;
+		velY = 0.0f;
 
-	  // Configure our supported input layout: a single player with standard controller styles
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+		if (!cascade)
+		{
+			Pagemanga.free();
+			Pagemanga.loadFromFile(arraychapter[selectpage]);
+		}
+		else
+		{
+			float offsetY = 0.0f;
+			for (int i = 0; i < selectpage && i < (int)arraypage.size(); i++)
+			{
+				int tw = arraypage[i].getWidth();
+				int th = arraypage[i].getHeight();
+				if (tw > 0 && th > 0)
+				{
+					int baseH = adjust ? ((th * SCREEN_WIDTH) / tw) : ((tw > SCREEN_WIDTH) ? ((th * SCREEN_WIDTH) / tw) : th);
+					offsetY += (float)baseH + (separation ? 10.0f : 0.0f);
+				}
+			}
+			targetBaseY = -offsetY;
+			renderBaseY = -offsetY;
+		}
+	};
 
-    // Initialize the default gamepad (which reads handheld mode inputs as well as the first connected controller)
-    PadState pad;
-    padInitializeDefault(&pad);
-#endif // SWITCH
-
-	
-	//While application is running
 #ifdef __SWITCH__
-	while ( appletMainLoop() && !quit)
+	while (appletMainLoop() && !quit)
 #else
-	while (!quit )
-#endif // SWITCH
-	
+	while (!quit)
+#endif
 	{
-		
-		
+		Uint32 now = SDL_GetTicks();
+		float dt = (now - lastFrameTicks) / 1000.0f;
+		if (dt <= 0.0f || dt > 0.05f) dt = 1.0f / 60.0f;
+		lastFrameTicks = now;
+
 #ifdef __SWITCH__
-		 // Scan the gamepad. This should be done once for each frame
-        padUpdate(&pad);
+		padUpdate(&pad);
+		u64 kDown = padGetButtonsDown(&pad);
+		u64 kHeld = padGetButtons(&pad);
+		u64 kUp = padGetButtonsUp(&pad);
 
-        // padGetButtonsDown returns the set of buttons that have been
-        // newly pressed in this frame compared to the previous one
-        u64 kDown = padGetButtonsDown(&pad);
+		HidTouchScreenState touchState = { 0 };
+		hidGetTouchScreenStates(&touchState, 1);
 
-        // padGetButtons returns the set of buttons that are currently pressed
-        u64 kHeld = padGetButtons(&pad);
-
-        // padGetButtonsUp returns the set of buttons that have been
-        // newly released in this frame compared to the previous one
-        u64 kUp = padGetButtonsUp(&pad);
-
+		// '+' exits cleanly and saves current bookmark
 		if (kDown & HidNpadButton_Plus)
 		{
+			if (statenow == readmanga && !arraymain.empty())
+			{
+				folderBookmarks[arraymain[selectchapter]] = selectpage;
+				saveBookmarks(bookmarksPath);
+			}
 			quit = 1;
-			
+			continue;
 		}
-		if (kHeld & HidNpadButton_StickLDown)
+
+		// '-' toggles Settings Menu
+		if (kDown & HidNpadButton_Minus)
 		{
-			switch (statenow)
+			settingsMenu = !settingsMenu;
+			if (!settingsMenu)
 			{
-			case readmanga:
+				saveSettings(settingsPath);
+			}
+		}
 
-				if (cascade == false) {
+		if (settingsMenu)
+		{
+			bool navUp = (kDown & HidNpadButton_Up) || (kDown & HidNpadButton_StickLUp) || (kDown & HidNpadButton_StickRUp);
+			bool navDown = (kDown & HidNpadButton_Down) || (kDown & HidNpadButton_StickLDown) || (kDown & HidNpadButton_StickRDown);
+			bool navLeft = (kDown & HidNpadButton_Left) || (kDown & HidNpadButton_StickLLeft) || (kDown & HidNpadButton_StickRLeft);
+			bool navRight = (kDown & HidNpadButton_Right) || (kDown & HidNpadButton_StickLRight) || (kDown & HidNpadButton_StickRRight);
 
-					if ((basey) > (SCREEN_HEIGHT - heightnew))
-					{
-						basey -= speed;
-						if (basey <= SCREEN_HEIGHT - heightnew)
-						{
-							basey = SCREEN_HEIGHT - heightnew;
-						}
-					}
+			if (navUp) settingsCursor = (settingsCursor + 3) % 4;
+			if (navDown) settingsCursor = (settingsCursor + 1) % 4;
+			if (navLeft)
+			{
+				if (settingsCursor == 0)
+				{
+					zoomStepPercent -= 5;
+					if (zoomStepPercent < 5) zoomStepPercent = 5;
+				}
+				else if (settingsCursor == 1)
+				{
+					panSpeed -= 5;
+					if (panSpeed < 5) panSpeed = 5;
+				}
+				else if (settingsCursor == 2)
+				{
+					touchDragPercent -= 25;
+					if (touchDragPercent < 50) touchDragPercent = 50;
 				}
 				else
 				{
-					basey -= speed;
+					showZoomHud = !showZoomHud;
 				}
-				break;
-
 			}
-
-		}
-		if (kDown & HidNpadButton_StickLDown)
-		{
-			switch (statenow)
+			if (navRight || (kDown & HidNpadButton_A))
 			{
-			
-
-			case selectmanga:
-				if (selectchapter < arraymain.size() - 1)
+				if (settingsCursor == 0 && navRight)
 				{
-					selectchapter++;
-
-					std::cout << selectchapter << std::endl;
-					baseymain = baseymain - 20;
+					zoomStepPercent += 5;
+					if (zoomStepPercent > 50) zoomStepPercent = 50;
 				}
-				else {
-					selectchapter = 0;
-
-					baseymain = 30;
+				else if (settingsCursor == 1 && navRight)
+				{
+					panSpeed += 5;
+					if (panSpeed > 60) panSpeed = 60;
 				}
-				break;
+				else if (settingsCursor == 2 && navRight)
+				{
+					touchDragPercent += 25;
+					if (touchDragPercent > 300) touchDragPercent = 300;
+				}
+				else if (settingsCursor == 3)
+				{
+					showZoomHud = !showZoomHud;
+				}
 			}
-
-		}
-		if (kHeld & HidNpadButton_StickLUp)
-		{
-			switch (statenow)
+			if (kDown & HidNpadButton_B)
 			{
-			case readmanga:
+				settingsMenu = false;
+				saveSettings(settingsPath);
+			}
+		}
+		else
+		{
+			if (statenow == readmanga)
+			{
+				// --- 1. Multi-Touch Gestures (with low-pass anti-jitter & exact Y-origin math) ---
+				float dragMultiplier = touchDragPercent / 100.0f;
 
-				if (cascade == false) {
-					if (basey <= 0)
+				if (touchState.count == 0)
+				{
+					touchMode = 0;
+					touchCooldown = false;
+					threeFingerTriggered = false;
+
+					if (fabs(velX) > 0.25f || fabs(velY) > 0.25f)
 					{
-						basey += speed;
-						if (basey > 0)
-						{
-							basey = 0;
-						}
-					}
-				}
-				else
-				{
-					if (basey <= 0)
-					{
-						basey += speed;
-						if (basey > 0)
-						{
-							basey = 0;
-						}
-					}
-				}
-				break;
-			}
-
-		}
-		if (kDown & HidNpadButton_StickLUp)
-		{
-			switch (statenow)
-			{
-			case selectmanga:
-				if (selectchapter > 0)
-				{
-					selectchapter--;
-					std::cout << selectchapter << std::endl;
-					baseymain = baseymain + 20;
-				}
-				else {
-					baseymain = 30 - 20 * (arraymain.size() - 1);
-					selectchapter = arraymain.size() - 1;
-				}
-				break;
-			}
-
-		}
-		if (kHeld & HidNpadButton_StickLLeft)
-		{
-
-			switch (statenow)
-			{
-			case readmanga:
-
-			{
-				if (zoom == 2)
-				{
-					basex += speed;
-				}
-			}
-			break;
-			}
-
-
-
-		}
-
-		if (kHeld & HidNpadButton_StickLRight)
-		{
-			switch (statenow)
-			{
-			case readmanga:
-				if (zoom == 2)
-				{
-					basex -= speed;
-				}
-				break;
-			}
-
-
-		}
-
-		if (kHeld & HidNpadButton_ZL)
-		{
-			switch (statenow)
-			{
-			case readmanga:
-				if (neutralsize > 0.05) {
-					neutralsize = neutralsize - 0.01;
-				}
-				break;
-			}
-		}
-
-		if (kHeld & HidNpadButton_ZR)
-		{
-			switch (statenow)
-			{
-			case readmanga:
-
-				neutralsize = neutralsize + 0.01;
-
-				break;
-			}
-		}
-
-		if (kDown & HidNpadButton_L)
-		{
-			switch (statenow)
-			{
-			case readmanga:
-			{
-
-				if (cascade == false)
-				{
-					basey = 0;
-					basex = 0;
-					zoom = 1;
-					if (selectpage > 0)
-					{
-						Pagemanga.free();
-						selectpage--;
-						Pagemanga.loadFromFile(arraychapter[selectpage]);
-
+						if (targetZoom > 1.001f || widthnew > SCREEN_WIDTH) targetBaseX += velX;
+						if (targetZoom > 1.001f || heightnew > SCREEN_HEIGHT || cascade) targetBaseY += velY;
+						float friction = powf(0.90f, dt * 60.0f);
+						velX *= friction;
+						velY *= friction;
 					}
 					else
 					{
-						Pagemanga.free();
-						selectpage = 0;
-						Pagemanga.loadFromFile(arraychapter[selectpage]);
+						velX = 0.0f;
+						velY = 0.0f;
 					}
 				}
-				else
+				else if (touchState.count >= 3)
 				{
-					zoom = 1;
+					float avgX = ((float)touchState.touches[0].x + (float)touchState.touches[1].x + (float)touchState.touches[2].x) / 3.0f;
+					if (touchMode != 3)
+					{
+						touchMode = 3;
+						touchCooldown = true;
+						threeFingerStartX = avgX;
+						threeFingerTriggered = false;
+						velX = 0.0f;
+						velY = 0.0f;
+					}
+					else if (!threeFingerTriggered)
+					{
+						float dx = avgX - threeFingerStartX;
+						if (dx <= -90.0f)
+						{
+							if (selectpage < (int)arraychapter.size() - 1) switchPage(selectpage + 1);
+							threeFingerTriggered = true;
+						}
+						else if (dx >= 90.0f)
+						{
+							if (selectpage > 0) switchPage(selectpage - 1);
+							threeFingerTriggered = true;
+						}
+					}
+				}
+				else if (touchState.count == 2 && !touchCooldown)
+				{
+					float x0 = (float)touchState.touches[0].x;
+					float y0 = (float)touchState.touches[0].y;
+					float x1 = (float)touchState.touches[1].x;
+					float y1 = (float)touchState.touches[1].y;
+					float rawDist = hypotf(x1 - x0, y1 - y0);
+					float rawMidX = (x0 + x1) * 0.5f;
+					float rawMidY = (y0 + y1) * 0.5f;
+
+					if (touchMode != 2)
+					{
+						touchMode = 2;
+						smoothPinchDist = rawDist;
+						smoothPinchMidX = rawMidX;
+						smoothPinchMidY = rawMidY;
+						velX = 0.0f;
+						velY = 0.0f;
+					}
+					else
+					{
+						// Low-pass filter capacitive sensor noise (eliminates micro-shake)
+						float nextDist = smoothPinchDist + (rawDist - smoothPinchDist) * 0.45f;
+						float nextMidX = smoothPinchMidX + (rawMidX - smoothPinchMidX) * 0.55f;
+						float nextMidY = smoothPinchMidY + (rawMidY - smoothPinchMidY) * 0.55f;
+
+						// Apply pinch only if finger distance moved beyond 1.2px deadzone
+						if (smoothPinchDist > 20.0f && fabs(nextDist - smoothPinchDist) > 1.2f)
+						{
+							float factor = nextDist / smoothPinchDist;
+							float oldZoom = targetZoom;
+							float newZoom = oldZoom * factor;
+							if (newZoom < MIN_ZOOM) newZoom = MIN_ZOOM;
+							if (newZoom > MAX_ZOOM) newZoom = MAX_ZOOM;
+
+							if (fabs(newZoom - oldZoom) > 0.0005f)
+							{
+								float ratio = newZoom / oldZoom;
+								// X is centered around SCREEN_WIDTH * 0.5f, while Y is anchored at top (0.0f)
+								float px = nextMidX - (float)SCREEN_WIDTH * 0.5f;
+								float py = nextMidY;
+								targetBaseX = px - (px - targetBaseX) * ratio;
+								targetBaseY = py - (py - targetBaseY) * ratio;
+								targetZoom = newZoom;
+							}
+						}
+
+						if (targetZoom > 1.001f || widthnew > SCREEN_WIDTH || heightnew > SCREEN_HEIGHT || cascade)
+						{
+							float dx = (nextMidX - smoothPinchMidX) * dragMultiplier;
+							float dy = (nextMidY - smoothPinchMidY) * dragMultiplier;
+							if (fabs(dx) > 0.4f && (targetZoom > 1.001f || widthnew > SCREEN_WIDTH))
+							{
+								targetBaseX += dx;
+							}
+							if (fabs(dy) > 0.4f && (targetZoom > 1.001f || heightnew > SCREEN_HEIGHT || cascade))
+							{
+								targetBaseY += dy;
+							}
+						}
+
+						smoothPinchDist = nextDist;
+						smoothPinchMidX = nextMidX;
+						smoothPinchMidY = nextMidY;
+					}
+				}
+				else if (touchState.count == 1 && !touchCooldown)
+				{
+					if (touchMode == 2)
+					{
+						// Prevent single-finger jump or random fling when lifting one finger out of a pinch
+						touchCooldown = true;
+						velX = 0.0f;
+						velY = 0.0f;
+					}
+					else
+					{
+						float x0 = (float)touchState.touches[0].x;
+						float y0 = (float)touchState.touches[0].y;
+						u32 fid = touchState.touches[0].finger_id;
+
+						if (touchMode != 1 || activeFingerId != fid)
+						{
+							touchMode = 1;
+							activeFingerId = fid;
+							prevTouchX = x0;
+							prevTouchY = y0;
+							velX = 0.0f;
+							velY = 0.0f;
+						}
+						else
+						{
+							float dx = (x0 - prevTouchX) * dragMultiplier;
+							float dy = (y0 - prevTouchY) * dragMultiplier;
+							if (fabs(dx) > 0.3f && (targetZoom > 1.001f || widthnew > SCREEN_WIDTH))
+							{
+								targetBaseX += dx;
+								velX = velX * 0.4f + dx * 0.6f;
+							}
+							else
+							{
+								velX *= 0.5f;
+							}
+
+							if (fabs(dy) > 0.3f && (targetZoom > 1.001f || heightnew > SCREEN_HEIGHT || cascade))
+							{
+								targetBaseY += dy;
+								velY = velY * 0.4f + dy * 0.6f;
+							}
+							else
+							{
+								velY *= 0.5f;
+							}
+
+							prevTouchX = x0;
+							prevTouchY = y0;
+						}
+					}
+				}
+
+				// --- 2. Analog Sticks (Left Stick & Right Stick move anytime zoomed > 100%) ---
+				bool stickUp = (kHeld & HidNpadButton_StickLUp) || (kHeld & HidNpadButton_StickRUp);
+				bool stickDown = (kHeld & HidNpadButton_StickLDown) || (kHeld & HidNpadButton_StickRDown);
+				bool stickLeft = (kHeld & HidNpadButton_StickLLeft) || (kHeld & HidNpadButton_StickRLeft);
+				bool stickRight = (kHeld & HidNpadButton_StickLRight) || (kHeld & HidNpadButton_StickRRight);
+
+				if (stickUp || stickDown || stickLeft || stickRight)
+				{
+					velX = 0.0f;
+					velY = 0.0f;
+					float stepMove = (float)panSpeed * (dt * 60.0f);
+					if (stickDown && (targetZoom > 1.001f || heightnew > SCREEN_HEIGHT || cascade))
+					{
+						targetBaseY -= stepMove;
+					}
+					if (stickUp && (targetZoom > 1.001f || heightnew > SCREEN_HEIGHT || cascade))
+					{
+						targetBaseY += stepMove;
+					}
+					if (targetZoom > 1.001f || widthnew > SCREEN_WIDTH)
+					{
+						if (stickLeft) targetBaseX += stepMove;
+						if (stickRight) targetBaseX -= stepMove;
+					}
+				}
+
+				// --- 3. Screen-centered smooth zoom helper ---
+				auto applyCenterZoom = [&](float newZoom) {
+					if (newZoom < MIN_ZOOM) newZoom = MIN_ZOOM;
+					if (newZoom > MAX_ZOOM) newZoom = MAX_ZOOM;
+					float oldZoom = targetZoom;
+					if (fabs(newZoom - oldZoom) > 0.0005f)
+					{
+						float ratio = newZoom / oldZoom;
+						float centerY = (float)SCREEN_HEIGHT * 0.5f;
+						targetBaseX *= ratio;
+						targetBaseY = centerY - (centerY - targetBaseY) * ratio;
+						targetZoom = newZoom;
+					}
+				};
+
+				// --- 4. ZR: Short tap +step%, Hold smooth continuous zoom, Double-Tap Max Zoom ---
+				if (kDown & HidNpadButton_ZR)
+				{
+					zrHoldStartTime = now;
+					zrContinuousActive = false;
+					if (lastZrTapTime != 0 && (now - lastZrTapTime) <= DOUBLE_TAP_MS)
+					{
+						if (zrWasMaxBeforeTap)
+						{
+							targetZoom = 1.0f;
+							targetBaseX = 0.0f;
+							targetBaseY = 0.0f;
+						}
+						else
+						{
+							applyCenterZoom(MAX_ZOOM);
+						}
+						lastZrTapTime = 0;
+					}
+					else
+					{
+						zrWasMaxBeforeTap = (targetZoom >= MAX_ZOOM - 0.001f);
+						applyCenterZoom(targetZoom + zoomStepPercent / 100.0f);
+						lastZrTapTime = now;
+					}
+				}
+				if ((kHeld & HidNpadButton_ZR) && zrHoldStartTime != 0)
+				{
+					if ((now - zrHoldStartTime) >= HOLD_THRESHOLD_MS)
+					{
+						zrContinuousActive = true;
+						lastZrTapTime = 0;
+						// Smooth constant-velocity zoom proportional to configured step (5x step/sec)
+						float zoomPerSec = (zoomStepPercent / 100.0f) * 5.0f;
+						applyCenterZoom(targetZoom + zoomPerSec * dt);
+					}
+				}
+				if (kUp & HidNpadButton_ZR)
+				{
+					zrHoldStartTime = 0;
+					zrContinuousActive = false;
+				}
+
+				// --- 5. ZL: Short tap -step%, Hold smooth continuous zoom out (Min 100%) ---
+				if (kDown & HidNpadButton_ZL)
+				{
+					zlHoldStartTime = now;
+					zlContinuousActive = false;
+					applyCenterZoom(targetZoom - zoomStepPercent / 100.0f);
+				}
+				if ((kHeld & HidNpadButton_ZL) && zlHoldStartTime != 0)
+				{
+					if ((now - zlHoldStartTime) >= HOLD_THRESHOLD_MS)
+					{
+						zlContinuousActive = true;
+						float zoomPerSec = (zoomStepPercent / 100.0f) * 5.0f;
+						applyCenterZoom(targetZoom - zoomPerSec * dt);
+					}
+				}
+				if (kUp & HidNpadButton_ZL)
+				{
+					zlHoldStartTime = 0;
+					zlContinuousActive = false;
+				}
+
+				// --- 6. L / R: Previous / Next Page ---
+				if (kDown & HidNpadButton_L)
+				{
+					if (!cascade && selectpage > 0) switchPage(selectpage - 1);
+					else { targetZoom = 1.0f; targetBaseX = 0.0f; }
+				}
+				if (kDown & HidNpadButton_R)
+				{
+					if (!cascade && selectpage < (int)arraychapter.size() - 1) switchPage(selectpage + 1);
+					else { targetZoom = 1.0f; targetBaseX = 0.0f; }
 				}
 			}
-
-			break;
-			}
-		}
-
-		if (kDown & HidNpadButton_R)
-		{
-			switch (statenow)
+			else if (statenow == selectmanga && !arraymain.empty())
 			{
-			case readmanga:
+				bool menuDown = (kDown & HidNpadButton_StickLDown) || (kDown & HidNpadButton_StickRDown) || (kDown & HidNpadButton_Down);
+				bool menuUp = (kDown & HidNpadButton_StickLUp) || (kDown & HidNpadButton_StickRUp) || (kDown & HidNpadButton_Up);
 
-				if (cascade == false)
+				if (menuDown)
 				{
-					basey = 0;
-					basex = 0;
-					zoom = 1;
-					if (selectpage < arraychapter.size() - 1)
+					if (selectchapter < (int)arraymain.size() - 1)
 					{
-						Pagemanga.free();
-						selectpage++;
-						Pagemanga.loadFromFile(arraychapter[selectpage]);
-
+						selectchapter++;
+						baseymain -= 20;
+					}
+					else
+					{
+						selectchapter = 0;
+						baseymain = 30;
 					}
 				}
-				else
+				if (menuUp)
 				{
-
-					zoom = 1;
+					if (selectchapter > 0)
+					{
+						selectchapter--;
+						baseymain += 20;
+					}
+					else
+					{
+						baseymain = 30 - 20 * ((int)arraymain.size() - 1);
+						selectchapter = (int)arraymain.size() - 1;
+					}
 				}
-				break;
 			}
 
-		}
-
-		if (kDown & HidNpadButton_StickR)
-		{
-
-			switch (statenow)
+			if (kDown & HidNpadButton_A)
 			{
-			case readmanga:
-				if (cascade == false)
+				if (existfoldermain)
 				{
-					if (zoom == 1)
+					switch (statenow)
 					{
-						zoom = 2;
-					}
-					else {
-						zoom = 1;
-						basex = 0;
-						basey = 0;
-					}
-				}
-				else
-				{
-					if (zoom == 1)
-					{
-						zoom = 2;
-					}
-					else {
-						zoom = 1;
-						basex = 0;
+					case readmanga:
+						if (!cascade) { targetBaseY = 0.0f; renderBaseY = 0.0f; }
+						adjust = !adjust;
+						break;
+					case selectmanga:
+						if (!arraymain.empty())
+						{
+							std::string folderName = arraymain[selectchapter];
+							std::string foldertoread = foldermain + folderName + "/";
+							arraychapter.clear();
+							DIR* dir;
+							struct dirent* ent;
+							if ((dir = opendir(foldertoread.c_str())) != NULL)
+							{
+								while ((ent = readdir(dir)) != NULL)
+								{
+									if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+										continue;
+									std::string namefile(ent->d_name);
+									if (isSupportedImage(namefile))
+									{
+										arraychapter.push_back(foldertoread + namefile);
+									}
+								}
+								std::sort(arraychapter.begin(), arraychapter.end());
+								closedir(dir);
+							}
 
+							if (!arraychapter.empty())
+							{
+								int savedPage = 0;
+								std::map<std::string, int>::iterator it = folderBookmarks.find(folderName);
+								if (it != folderBookmarks.end())
+								{
+									savedPage = it->second;
+									if (savedPage < 0) savedPage = 0;
+									if (savedPage >= (int)arraychapter.size()) savedPage = (int)arraychapter.size() - 1;
+								}
+
+								selectpage = savedPage;
+								targetZoom = 1.0f;
+								displayZoom = 1.0f;
+								targetBaseX = 0.0f;
+								targetBaseY = 0.0f;
+								renderBaseX = 0.0f;
+								renderBaseY = 0.0f;
+								velX = 0.0f;
+								velY = 0.0f;
+
+								Pagemanga.loadFromFile(arraychapter[selectpage]);
+								arraypage.resize(arraychapter.size());
+								if (cascadeactivated)
+								{
+									for (size_t x = 0; x < arraychapter.size(); x++)
+									{
+										arraypage[x].loadFromFile(arraychapter[x]);
+									}
+								}
+								statenow = readmanga;
+								helppage = false;
+							}
+						}
+						break;
 					}
 				}
-				break;
 			}
 
-		}
-
-		if (kDown & HidNpadButton_A)
-		{
-			if (existfoldermain == true) {
+			if (kDown & HidNpadButton_X)
+			{
 				switch (statenow)
 				{
 				case readmanga:
-					if (cascade == false)
+					if (cascadeactivated)
 					{
-						basey = 0;
-						adjust = !adjust;
-					}
-					else
-					{
-
-						adjust = !adjust;
+						cascademode = (cascademode < 2) ? (cascademode + 1) : 0;
+						if (cascademode == 1) { separation = false; cascade = true; }
+						else if (cascademode == 2) { cascade = true; separation = true; }
+						else { cascade = false; separation = false; targetBaseX = 0.0f; targetBaseY = 0.0f; }
 					}
 					break;
 				case selectmanga:
-					std::string foldertoread = foldermain + arraymain[selectchapter] + "/";
-					arraychapter.clear();
-					DIR *dir;
-					struct dirent *ent;
-					if ((dir = opendir(foldertoread.c_str())) != NULL) {
-
-						while ((ent = readdir(dir)) != NULL) {
-							if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
-								continue;
-							printf("%s\n", ent->d_name);
-
-							std::string namefile(ent->d_name);
-							if (namefile.find(".jpg") != -1 || namefile.find(".jpeg") != -1 || namefile.find(".png") != -1 || namefile.find(".bmp") != -1 || namefile.find(".gif") != -1 || namefile.find(".webp") != -1)
-								arraychapter.push_back(foldertoread + namefile);
-						}
-						
-
-						std::sort(arraychapter.begin(),arraychapter.end()); //Use the start and end like this
-						closedir(dir);
-					}
-					else {
-
-					}
-
-
-
-
-					Pagemanga.loadFromFile(arraychapter[selectpage]);
-					arraypage.resize(arraychapter.size());
-
-					if (cascadeactivated == true)
-					{
-						for (int x = 0; x < arraychapter.size(); x++)
-						{
-							arraypage[x].loadFromFile(arraychapter[x]);
-						}
-					}
-					std::cout << arraypage.size() << std::endl;
-					statenow = readmanga;
-					helppage = true;
-
+					cascadeactivated = !cascadeactivated;
 					break;
 				}
 			}
 
-
-		}
-
-		if (kDown & HidNpadButton_X)
-		{
-			switch (statenow)
+			if (kDown & HidNpadButton_StickL)
 			{
-			case readmanga:
-				if (cascadeactivated == true)
-				{
-					if (cascademode < 2)
-
-					{
-						cascademode++;
-					}
-					else { cascademode = 0; }
-
-
-					if (cascademode == 1)
-					{
-						separation = false;
-						cascade = true;
-					}
-					if (cascademode == 2)
-					{
-						cascade = true;
-						separation = true;
-					}
-					if (cascademode == 0)
-					{
-
-						cascade = false;
-						separation = false;
-						basex = 0;
-						basey = 0;
-					}
-					std::cout << cascademode << std::endl;
-				}
-
-
-				break;
-			case selectmanga:
-				cascadeactivated = !cascadeactivated;
-				break;
-			}
-		}
-
-		if (kDown & HidNpadButton_StickL)
-		{
-			switch (statenow)
-			{
-			case readmanga:
 				helppage = !helppage;
-				break;
-			case selectmanga:
-				helppage = !helppage;
-
-				break;
 			}
-		}
-		
-		if (kDown & HidNpadButton_B)
-		{
-			switch (statenow)
-			{
-			case readmanga:
-				statenow = selectmanga;
-				Pagemanga.free();
 
-				for (int x = 0; x < arraypage.size(); x++)
+			// Two-stage 'B': 1st press resets zoom to 100%, 2nd press saves bookmark & returns to home
+			if (kDown & HidNpadButton_B)
+			{
+				if (statenow == readmanga)
 				{
-					arraypage[x].free();
-				}
-				cascade = false;
-				separation = false;
-				adjust = true;
-				basex = 0;
-				basey = 0;
-				neutralsize = 1;
-				zoom = 1;
-				selectpage = 0;
-				break;
-			case selectmanga:
-
-				break;
-			}
-		}
-
-#endif
-
-
-		//Handle events on queue
-		while (SDL_PollEvent(&e))
-		{
-			//User requests quit
-			if (e.type == SDL_QUIT)
-			{
-				cancelcurl = 1;
-				quit = 1;
-			}
-			//User presses a key
-			else if (e.type == SDL_KEYDOWN)
-			{
-				//Select surfaces based on key press
-				switch (e.key.keysym.sym)
-				{
-				case SDLK_DOWN:
-
-					switch (statenow)
-					{ case readmanga:
-						
-						if (cascade == false) {
-
-							if ((basey) > (SCREEN_HEIGHT - heightnew))
-							{
-								basey -= speed;
-								if (basey <= SCREEN_HEIGHT - heightnew)
-								{
-									basey = SCREEN_HEIGHT - heightnew;
-								}
-							}
-						}
-						else
-						{
-							basey -= speed;
-						}
-						break;
-
-					case selectmanga:
-						if (selectchapter < arraymain.size() - 1)
-						{
-							selectchapter++;
-
-							std::cout << selectchapter << std::endl;
-							baseymain = baseymain - 20;
-						}
-						else {
-							selectchapter = 0;
-							
-							 baseymain = 30;
-						}
-						break;
-					}
-					
-					break;
-
-				case SDLK_UP:
-					switch (statenow)
+					if (targetZoom > 1.001f || displayZoom > 1.005f)
 					{
-					case readmanga:
-
-						if (cascade == false) {
-							if (basey <= 0)
-							{
-								basey += speed;
-								if (basey > 0)
-								{
-									basey = 0;
-								}
-							}
-						}
-						else
-						{
-							if (basey <= 0)
-							{
-								basey += speed;
-								if (basey > 0)
-								{
-									basey = 0;
-								}
-							}
-						}
-						break;
-					case selectmanga:
-						if (selectchapter > 0)
-						{
-							selectchapter--;
-							std::cout << selectchapter << std::endl;
-							baseymain =  baseymain + 20;
-						}
-						else {
-							baseymain =  30 -20 * (arraymain.size() - 1) ;
-							selectchapter = arraymain.size() - 1;
-						}
-						break;
+						targetZoom = 1.0f;
+						targetBaseX = 0.0f;
+						targetBaseY = 0.0f;
+						velX = 0.0f;
+						velY = 0.0f;
 					}
-					break;
-				case SDLK_a:
-					if (existfoldermain == true) {
-						switch (statenow)
-						{
-						case readmanga:
-							if (cascade == false)
-							{
-								basey = 0;
-								adjust = !adjust;
-							}
-							else
-							{
-
-								adjust = !adjust;
-							}
-							break;
-						case selectmanga:
-							std::string foldertoread = foldermain + arraymain[selectchapter] + "/";
-							arraychapter.clear();
-							DIR *dir;
-							struct dirent *ent;
-							if ((dir = opendir(foldertoread.c_str())) != NULL) {
-
-								while ((ent = readdir(dir)) != NULL) {
-									if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
-										continue;
-									printf("%s\n", ent->d_name);
-
-									std::string namefile(ent->d_name);
-									if (namefile.find(".jpg") != -1 || namefile.find(".jpeg") != -1 || namefile.find(".png") != -1 || namefile.find(".bmp") != -1 || namefile.find(".gif") != -1 || namefile.find(".webp") != -1)
-										arraychapter.push_back(foldertoread + namefile);
-								}
-								closedir(dir);
-							}
-							else {
-
-							}
-
-
-
-
-							Pagemanga.loadFromFile(arraychapter[selectpage]);
-							arraypage.resize(arraychapter.size());
-
-							if (cascadeactivated == true)
-							{for (int x = 0; x < arraychapter.size(); x++)
-							{
-								arraypage[x].loadFromFile(arraychapter[x]);
-							}}
-							std::cout << arraypage.size() << std::endl;
-							statenow = readmanga;
-							helppage = true;
-							break;
-						}
-					}
-
-
-					break;
-
-				
-				case SDLK_MINUS:
-					switch (statenow)
+					else
 					{
-					case readmanga:
-						helppage = !helppage;
-						break;
-					case selectmanga:
-						helppage = !helppage;
-			
-						break;
-					}
+						if (!arraymain.empty() && selectchapter >= 0 && selectchapter < (int)arraymain.size())
+						{
+							folderBookmarks[arraymain[selectchapter]] = selectpage;
+							saveBookmarks(bookmarksPath);
+						}
 
-					break;
-				case SDLK_b:
-					switch (statenow)
-					{case readmanga:
 						statenow = selectmanga;
 						Pagemanga.free();
-
-						for (int x = 0; x < arraypage.size(); x++)
+						for (size_t x = 0; x < arraypage.size(); x++)
 						{
 							arraypage[x].free();
 						}
+						arraypage.clear();
 						cascade = false;
 						separation = false;
 						adjust = true;
-						basex = 0;
-						basey = 0;
-						neutralsize = 1;
-						zoom = 1;
+						targetBaseX = 0.0f;
+						targetBaseY = 0.0f;
+						renderBaseX = 0.0f;
+						renderBaseY = 0.0f;
+						targetZoom = 1.0f;
+						displayZoom = 1.0f;
 						selectpage = 0;
-						break;
-					case selectmanga:
-
-						break;
 					}
-					
-					break;
-
-				case SDLK_l:
-				
-					switch (statenow)
-					{
-					case readmanga:
-					{
-
-						if (cascade == false)
-						{
-							basey = 0;
-							basex = 0;
-							zoom = 1;
-							if (selectpage > 0)
-							{
-								Pagemanga.free();
-								selectpage--;
-								Pagemanga.loadFromFile(arraychapter[selectpage]);
-
-							}
-							else
-							{
-								Pagemanga.free();
-								selectpage = 0;
-								Pagemanga.loadFromFile(arraychapter[selectpage]);
-							}
-						}
-						else
-						{
-							zoom = 1;
-						}
-					}
-
-					break;
-					}
-				break;
-
-				case SDLK_r:
-					switch (statenow)
-					{
-					case readmanga:
-
-						if (cascade == false)
-						{
-							basey = 0;
-							basex = 0;
-							zoom = 1;
-							if (selectpage < arraychapter.size() - 1)
-							{
-								Pagemanga.free();
-								selectpage++;
-								Pagemanga.loadFromFile(arraychapter[selectpage]);
-
-							}
-						}
-						else
-						{
-
-							zoom = 1;
-						}
-						break;
-					}
-
-
-					break;
-
-				case SDLK_z:
-					
-
-					break;
-				case SDLK_x:
-					switch (statenow)
-					{
-					case readmanga:
-						if (cascadeactivated == true)
-						{
-							if (cascademode < 2)
-
-							{
-								cascademode++;
-							}
-							else { cascademode = 0; }
-
-
-							if (cascademode == 1)
-							{
-								separation = false;
-								cascade = true;
-							}
-							if (cascademode == 2)
-							{
-								cascade = true;
-								separation = true;
-							}
-							if (cascademode == 0)
-							{
-
-								cascade = false;
-								separation = false;
-								basex = 0;
-								basey = 0;
-							}
-							std::cout << cascademode << std::endl;
-						}
-						
-
-						break;
-					case selectmanga:
-						cascadeactivated = !cascadeactivated;
-						break;
-					}
-					break;
-				case SDLK_w:
-					switch (statenow)
-					{
-					case readmanga:
-						if (cascade == false)
-						{
-							if (zoom == 1)
-							{
-								zoom = 2;
-							}
-							else {
-								zoom = 1;
-								basex = 0;
-								basey = 0;
-							}
-						}
-						else
-						{
-							if (zoom == 1)
-							{
-								zoom = 2;
-							}
-							else {
-								zoom = 1;
-								basex = 0;
-
-							}
-						}
-						break;
-					}
-					break;
-
-				case SDLK_LEFT:
-					switch (statenow)
-					{
-					case readmanga:
-
-					{
-						if (zoom == 2)
-						{
-							basex += speed;
-						}
-					}
-					break;
-					}
-
-				break;
-
-
-
-				case SDLK_RIGHT:
-					switch (statenow)
-					{
-					case readmanga:
-						if (zoom == 2)
-						{
-							basex -= speed;
-						}
-						break;
-					}
-
-					break;
-
-
-				case SDLK_m:
-					switch (statenow)
-					{
-					case readmanga:
-						
-							neutralsize = neutralsize + 0.05;
-						
-						break;
-					}
-					break;
-
-				case SDLK_n:
-					switch (statenow)
-					{
-					case readmanga:
-						if (neutralsize > 0.05) {
-							neutralsize = neutralsize - 0.05;
-						}
-						break;
-					}
-					break;
-
-				default:
-
-					break;
 				}
 			}
+		}
+#endif
 
-
-
+		while (SDL_PollEvent(&e))
+		{
+			if (e.type == SDL_QUIT)
+			{
+				quit = 1;
+			}
 		}
 
+		// Frame-rate independent exponential smoothing (silky smooth, zero pulsing)
+		float zoomLerp = (zrContinuousActive || zlContinuousActive || touchMode == 2)
+			? (1.0f - expf(-28.0f * dt))
+			: (1.0f - expf(-16.0f * dt));
+		float panLerp = (touchMode == 1 || touchMode == 2)
+			? (1.0f - expf(-32.0f * dt))
+			: (1.0f - expf(-20.0f * dt));
 
+		if (fabs(targetZoom - displayZoom) > 0.0003f)
+		{
+			displayZoom += (targetZoom - displayZoom) * zoomLerp;
+		}
+		else
+		{
+			displayZoom = targetZoom;
+		}
 
+		if (fabs(targetBaseX - renderBaseX) > 0.05f)
+		{
+			renderBaseX += (targetBaseX - renderBaseX) * panLerp;
+		}
+		else
+		{
+			renderBaseX = targetBaseX;
+		}
 
+		if (fabs(targetBaseY - renderBaseY) > 0.05f)
+		{
+			renderBaseY += (targetBaseY - renderBaseY) * panLerp;
+		}
+		else
+		{
+			renderBaseY = targetBaseY;
+		}
 
-
-
-
-
-		//Clear screen
 		SDL_SetRenderDrawColor(gRenderer, 233, 234, 237, 0xFF);
 		SDL_RenderClear(gRenderer);
 
-		//Render current frame
-		//wallpaper
-		
-		
-		
-		int ycascade = 0;
 		switch (statenow)
 		{
 		case readmanga:
-			
-
-			if (cascade == true)
+			if (cascade)
 			{
-				for (int x = 0; x < arraypage.size(); x++)
-
+				float totalH = 0.0f;
+				float maxW = 0.0f;
+				for (size_t x = 0; x < arraypage.size(); x++)
 				{
-
-					if (adjust == true)
-					{
-						widthnew = SCREEN_WIDTH * zoom;
-						heightnew = ((arraypage[x].getHeight() * SCREEN_WIDTH) / arraypage[x].getWidth()) * zoom;
-						arraypage[x].customrender((SCREEN_WIDTH / 2 - widthnew / 2) + basex, ycascade + basey, widthnew, heightnew);
-					}
-					else
-					{
-						widthnew = arraypage[x].getWidth()*zoom*neutralsize;
-						heightnew = arraypage[x].getHeight()*zoom*neutralsize;
-						if (widthnew >= SCREEN_WIDTH)
-						{
-
-							widthnew = SCREEN_WIDTH*zoom;
-							heightnew = ((arraypage[x].getHeight() * SCREEN_WIDTH) / arraypage[x].getWidth())*zoom;
-
-						}
-
-						arraypage[x].customrender((SCREEN_WIDTH / 2 - widthnew / 2) + basex, ycascade + basey, widthnew, heightnew);
-					}
-					if (separation == false)
-					{
-						ycascade = ycascade + heightnew;
-					}
-					else
-					{
-						ycascade = ycascade + heightnew + 10;
-					}
-
-
+					int tw = arraypage[x].getWidth();
+					int th = arraypage[x].getHeight();
+					if (tw <= 0 || th <= 0) continue;
+					float baseW = adjust ? (float)SCREEN_WIDTH : ((tw > SCREEN_WIDTH) ? (float)SCREEN_WIDTH : (float)tw);
+					float baseH = adjust ? ((float)th * SCREEN_WIDTH / (float)tw) : ((tw > SCREEN_WIDTH) ? ((float)th * SCREEN_WIDTH / (float)tw) : (float)th);
+					float wf = baseW * displayZoom;
+					float hf = baseH * displayZoom;
+					if (wf > maxW) maxW = wf;
+					totalH += hf + (separation ? 10.0f : 0.0f);
 				}
 
+				widthnew = (int)round(maxW);
+				heightnew = (int)round(totalH);
+				clampPanF(maxW, totalH, targetBaseX, targetBaseY, true, displayZoom, totalH);
+				clampPanF(maxW, totalH, renderBaseX, renderBaseY, true, displayZoom, totalH);
 
+				float ycascade = 0.0f;
+				for (size_t x = 0; x < arraypage.size(); x++)
+				{
+					int tw = arraypage[x].getWidth();
+					int th = arraypage[x].getHeight();
+					if (tw <= 0 || th <= 0) continue;
 
+					float baseW = adjust ? (float)SCREEN_WIDTH : ((tw > SCREEN_WIDTH) ? (float)SCREEN_WIDTH : (float)tw);
+					float baseH = adjust ? ((float)th * SCREEN_WIDTH / (float)tw) : ((tw > SCREEN_WIDTH) ? ((float)th * SCREEN_WIDTH / (float)tw) : (float)th);
 
+					float wf = baseW * displayZoom;
+					float hf = baseH * displayZoom;
+					float drawX = ((float)SCREEN_WIDTH - wf) * 0.5f + renderBaseX;
+					float drawY = ycascade + renderBaseY;
 
-
-
-
+					if (drawY + hf >= -50.0f && drawY <= (float)SCREEN_HEIGHT + 50.0f)
+					{
+						arraypage[x].customrenderF(drawX, drawY, wf, hf);
+					}
+					ycascade += hf + (separation ? 10.0f : 0.0f);
+				}
 			}
 			else
-
 			{
-				if (adjust == true)
+				int tw = Pagemanga.getWidth();
+				int th = Pagemanga.getHeight();
+				if (tw > 0 && th > 0)
 				{
-					widthnew = SCREEN_WIDTH * zoom;
-					heightnew = ((Pagemanga.getHeight() * SCREEN_WIDTH) / Pagemanga.getWidth()) * zoom;
-					Pagemanga.customrender((SCREEN_WIDTH / 2 - widthnew / 2) + basex, 0 + basey, widthnew, heightnew);
-				}
-				else
-				{
-					
-					widthnew = Pagemanga.getWidth()*zoom * neutralsize;
-					heightnew = Pagemanga.getHeight()*zoom * neutralsize;
-					if (widthnew >= SCREEN_WIDTH)
-					{
-						
-						widthnew = SCREEN_WIDTH*zoom;
-						heightnew = ((Pagemanga.getHeight() * SCREEN_WIDTH) / Pagemanga.getWidth())*zoom;
-						
-					}
-					Pagemanga.customrender((SCREEN_WIDTH / 2 - widthnew / 2) + basex, 0 + basey, widthnew, heightnew);
+					float baseW = adjust ? (float)SCREEN_WIDTH : ((tw > SCREEN_WIDTH) ? (float)SCREEN_WIDTH : (float)tw);
+					float baseH = adjust ? ((float)th * SCREEN_WIDTH / (float)tw) : ((tw > SCREEN_WIDTH) ? ((float)th * SCREEN_WIDTH / (float)tw) : (float)th);
 
+					float wf = baseW * displayZoom;
+					float hf = baseH * displayZoom;
+					widthnew = (int)round(wf);
+					heightnew = (int)round(hf);
+
+					clampPanF(wf, hf, targetBaseX, targetBaseY, false, displayZoom);
+					clampPanF(wf, hf, renderBaseX, renderBaseY, false, displayZoom);
+
+					float drawX = ((float)SCREEN_WIDTH - wf) * 0.5f + renderBaseX;
+					Pagemanga.customrenderF(drawX, renderBaseY, wf, hf);
 				}
 			}
 
-
-			if (zoom == 2) {
-				lupa.render(SCREEN_WIDTH - lupa.getWidth() - 10, SCREEN_HEIGHT - lupa.getHeight() - 10);
+			// Optional bottom-right zoom indicator & magnifier icon
+			if (showZoomHud && fabs(displayZoom - 1.0f) > 0.005f)
+			{
+				if (displayZoom >= MAX_ZOOM - 0.01f)
+				{
+					lupa.render(SCREEN_WIDTH - lupa.getWidth() - 10, SCREEN_HEIGHT - lupa.getHeight() - 42);
+				}
+				char zoomBuf[32];
+				snprintf(zoomBuf, sizeof(zoomBuf), "Zoom: %d%%", (int)round(displayZoom * 100.0f));
+				SDL_Rect badgeBg = { SCREEN_WIDTH - 125, SCREEN_HEIGHT - 36, 115, 26 };
+				SDL_SetRenderDrawColor(gRenderer, 30, 30, 30, 220);
+				SDL_RenderFillRect(gRenderer, &badgeBg);
+				uiLines[0].render(gFont, zoomBuf, { 255, 255, 255, 255 }, SCREEN_WIDTH - 115, SCREEN_HEIGHT - 31);
 			}
 
-			if (helppage == true)
+			// L3 Help Overlay
+			if (helppage && !settingsMenu)
 			{
-				SDL_Rect fillRect2 = { SCREEN_WIDTH / 2 + 110, SCREEN_HEIGHT / 2 +130  , 502, 202 };
-				SDL_SetRenderDrawColor(gRenderer, 0, 0, 0, 0);
-				SDL_RenderFillRect(gRenderer, &fillRect2);
-				SDL_Rect fillRect = { SCREEN_WIDTH / 2 +100, SCREEN_HEIGHT / 2 +120  , 500, 200 };
+				SDL_Rect borderRect = { SCREEN_WIDTH / 2 + 28, SCREEN_HEIGHT / 2 + 38, 604, 284 };
+				SDL_SetRenderDrawColor(gRenderer, 0, 0, 0, 255);
+				SDL_RenderFillRect(gRenderer, &borderRect);
+
+				SDL_Rect bgRect = { SCREEN_WIDTH / 2 + 30, SCREEN_HEIGHT / 2 + 40, 600, 280 };
 				SDL_SetRenderDrawColor(gRenderer, 255, 255, 255, 255);
-				SDL_RenderFillRect(gRenderer, &fillRect);
-				if (cascadeactivated == true)
-				{
-					gTextTexture.loadFromRenderedText(gFont, "Press \"X\" for Cascade Mode (Separation or not).", { 0, 0, 0 });
-					gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2 + 350, (SCREEN_HEIGHT / 2 - gTextTexture.getHeight() / 2) + 150);
-				}
-				else
-				{
-					gTextTexture.loadFromRenderedText(gFont, "Cascade is disabled, enable it in the Main Menu.", { 0, 0, 0 });
-					gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2 + 350, (SCREEN_HEIGHT / 2 - gTextTexture.getHeight() / 2) + 150);
-				}
-				gTextTexture.loadFromRenderedText(gFont, "Press \"A\" for Fit Mode (On/Off).", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2 + 350, 30 + (SCREEN_HEIGHT / 2 - gTextTexture.getHeight() / 2) +150);
-				gTextTexture.loadFromRenderedText(gFont, "Press \"L\" for Previous page and \"R\" for Next page.", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2 + 350, 60 + (SCREEN_HEIGHT / 2 - gTextTexture.getHeight() / 2) +150);
-				gTextTexture.loadFromRenderedText(gFont, "Press \"ZL, ZR and R3\" for Zoom Mode.", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2 + 350, 90 + (SCREEN_HEIGHT / 2 - gTextTexture.getHeight() / 2) +150);
-				gTextTexture.loadFromRenderedText(gFont, "Press \"L3\" for show/hide this.", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2 + 350, 120 + (SCREEN_HEIGHT / 2 - gTextTexture.getHeight() / 2) +150);
-			}
-		
-		break;
+				SDL_RenderFillRect(gRenderer, &bgRect);
 
+				int hx = SCREEN_WIDTH / 2 + 48;
+				int hy = SCREEN_HEIGHT / 2 + 54;
+				SDL_Color blk = { 0, 0, 0, 255 };
+
+				uiLines[1].render(gFont, "ZR: Tap/Hold Zoom In | Double-Tap: Max Zoom", blk, hx, hy);
+				uiLines[2].render(gFont, "ZL: Tap/Hold Zoom Out (Min 100%) | L/R: Page", blk, hx, hy + 28);
+				uiLines[3].render(gFont, "L/R-Stick or 1/2-Finger Drag: Pan Anytime", blk, hx, hy + 56);
+				uiLines[4].render(gFont, "Pinch: Touch Zoom | 3-Finger Swipe: Prev/Next", blk, hx, hy + 84);
+				uiLines[5].render(gFont, "B: Reset 100% (1st) -> Home + Bookmark (2nd)", blk, hx, hy + 112);
+				uiLines[6].render(gFont, "A: Fit | X: Cascade | -: Settings | +: Exit", blk, hx, hy + 140);
+				uiLines[7].render(gFont, "L3: Show / Hide Help", blk, hx, hy + 168);
+
+				char cfgInfo[128];
+				snprintf(cfgInfo, sizeof(cfgInfo), "Page %d/%d | Step:%d%% | Stick:%dpx | Touch:%d%%",
+					selectpage + 1, (int)arraychapter.size(), zoomStepPercent, panSpeed, touchDragPercent);
+				uiLines[8].render(gFont, cfgInfo, { 80, 80, 80, 255 }, hx, hy + 205);
+			}
+			break;
 
 		case selectmanga:
-			Farest.render((0), (0));
-			
-			
-			
-			if (existfoldermain == false)
+			Farest.render(0, 0);
+
+			if (!existfoldermain)
 			{
-				gTextTexture.loadFromRenderedText(gFont3, "Please create the folder called \"CuteManga\" in", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2, 100);
-				gTextTexture.loadFromRenderedText(gFont3, "your SD and put your \"Comic / Manga / Webtoon\" inside", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2, 130);
-				
-					gTextTexture.loadFromRenderedText(gFont3, "in a folder without Latin characters.", { 0, 0, 0 });
-				gTextTexture.render(SCREEN_WIDTH / 2 - gTextTexture.getWidth() / 2, 160);
-				
+				std::string m1 = "Please create the folder called \"CuteManga\" in";
+				std::string m2 = "your SD and put your \"Comic / Manga / Webtoon\" inside";
+				std::string m3 = "in a folder with English/Number names.";
+				SDL_Color blk = { 0, 0, 0, 255 };
+				uiLines[1].render(gFont3, m1, blk, SCREEN_WIDTH / 2 - uiLines[1].getWidth(gFont3, m1, blk) / 2, 100);
+				uiLines[2].render(gFont3, m2, blk, SCREEN_WIDTH / 2 - uiLines[2].getWidth(gFont3, m2, blk) / 2, 135);
+				uiLines[3].render(gFont3, m3, blk, SCREEN_WIDTH / 2 - uiLines[3].getWidth(gFont3, m3, blk) / 2, 170);
 			}
-		
 
-			for (int x = 0; x < arraymain.size(); x++) {
+			for (size_t x = 0; x < arraymain.size(); x++)
+			{
+				int drawY = baseymain + ((int)x * 22);
+				if (drawY < -30 || drawY > SCREEN_HEIGHT - 30) continue;
 
-				
-				if (x == selectchapter) {
-					Heart.render(basexmain + 12,  baseymain + (x * 22));
-				
-
+				std::string label = arraymain[x];
+				std::map<std::string, int>::iterator bm = folderBookmarks.find(arraymain[x]);
+				if (bm != folderBookmarks.end() && bm->second > 0)
+				{
+					char suffix[32];
+					snprintf(suffix, sizeof(suffix), "  [P.%d]", bm->second + 1);
+					label += suffix;
 				}
-				
 
-
-
-				
-
-				if (x == selectchapter) {
-					gTextTexture.loadFromRenderedText(gFont, arraymain[x], { 120, 120, 120 });
-					gTextTexture.render(basexmain + 30, baseymain +(x * 22));
-
+				CachedText& itemCache = listTextCache[x % 64];
+				if ((int)x == selectchapter)
+				{
+					Heart.render(basexmain + 12, drawY);
+					itemCache.render(gFont, label, { 120, 120, 120, 255 }, basexmain + 30, drawY);
 				}
 				else
 				{
-
-					gTextTexture.loadFromRenderedText(gFont, arraymain[x], { 50, 50, 50 });
-					gTextTexture.render(basexmain, baseymain + (x * 22));
-
+					itemCache.render(gFont, label, { 50, 50, 50, 255 }, basexmain, drawY);
 				}
-
 			}
-			{SDL_Rect fillRect = { 0, SCREEN_HEIGHT - 35, 1280, 25 };
-			SDL_SetRenderDrawColor(gRenderer, 255, 255, 255, 255);
 
-			SDL_RenderFillRect(gRenderer, &fillRect); }
-
-			textColor = { 50, 50, 50 };
-			if (cascadeactivated == false)
 			{
-				gTextTexture.loadFromRenderedText(gFont, "\"A\" to read folder - \"X\" for Enable Cascade Mode (Load slow and High Memory use). ", textColor);
-				gTextTexture.render(basexmain, SCREEN_HEIGHT - 30);
+				SDL_Rect bottomBar = { 0, SCREEN_HEIGHT - 35, 1280, 25 };
+				SDL_SetRenderDrawColor(gRenderer, 255, 255, 255, 255);
+				SDL_RenderFillRect(gRenderer, &bottomBar);
+			}
+
+			textColor = { 50, 50, 50, 255 };
+			if (!cascadeactivated)
+			{
+				uiLines[4].render(gFont, "\"A\" Read | \"X\" Enable Cascade | \"-\" Settings | \"+\" Exit", textColor, basexmain, SCREEN_HEIGHT - 30);
 			}
 			else
 			{
-				gTextTexture.loadFromRenderedText(gFont, "\"A\" to read folder - \"X\" for Disable Cascade Mode (Instant load and Low Memory use). ", textColor);
-				gTextTexture.render(basexmain, SCREEN_HEIGHT - 30);
+				uiLines[4].render(gFont, "\"A\" Read | \"X\" Disable Cascade | \"-\" Settings | \"+\" Exit", textColor, basexmain, SCREEN_HEIGHT - 30);
 			}
-
-
-		
-
 			break;
-		
-
-
 		}
 
+		// '-' Settings Menu Overlay
+		if (settingsMenu)
+		{
+			int boxW = 580;
+			int boxH = 290;
+			int boxX = (SCREEN_WIDTH - boxW) / 2;
+			int boxY = (SCREEN_HEIGHT - boxH) / 2;
 
+			SDL_Rect border = { boxX - 3, boxY - 3, boxW + 6, boxH + 6 };
+			SDL_SetRenderDrawColor(gRenderer, 0, 0, 0, 255);
+			SDL_RenderFillRect(gRenderer, &border);
 
-		//Update screen
+			SDL_Rect panel = { boxX, boxY, boxW, boxH };
+			SDL_SetRenderDrawColor(gRenderer, 250, 250, 252, 255);
+			SDL_RenderFillRect(gRenderer, &panel);
+
+			SDL_Color titleCol = { 20, 20, 20, 255 };
+			SDL_Color selCol = { 0, 110, 220, 255 };
+			SDL_Color normCol = { 60, 60, 60, 255 };
+
+			uiLines[9].render(gFont, "=== Settings (- or B to Save & Close) ===", titleCol, boxX + 30, boxY + 20);
+
+			char opt0[96];
+			snprintf(opt0, sizeof(opt0), "%s ZL / ZR Zoom Step:     <  %d%%  >", (settingsCursor == 0) ? ">" : " ", zoomStepPercent);
+			uiLines[10].render(gFont, opt0, (settingsCursor == 0) ? selCol : normCol, boxX + 30, boxY + 68);
+
+			char opt1[96];
+			snprintf(opt1, sizeof(opt1), "%s Stick Move Distance:    <  %d px  >", (settingsCursor == 1) ? ">" : " ", panSpeed);
+			uiLines[11].render(gFont, opt1, (settingsCursor == 1) ? selCol : normCol, boxX + 30, boxY + 106);
+
+			char opt2[96];
+			snprintf(opt2, sizeof(opt2), "%s Touch Drag Distance:    <  %d%%  >", (settingsCursor == 2) ? ">" : " ", touchDragPercent);
+			uiLines[12].render(gFont, opt2, (settingsCursor == 2) ? selCol : normCol, boxX + 30, boxY + 144);
+
+			char opt3[96];
+			snprintf(opt3, sizeof(opt3), "%s Show Zoom HUD & Icon:   <  %s  >", (settingsCursor == 3) ? ">" : " ", showZoomHud ? "ON" : "OFF");
+			uiLines[13].render(gFont, opt3, (settingsCursor == 3) ? selCol : normCol, boxX + 30, boxY + 182);
+
+			uiLines[14].render(gFont, "Up/Down: Select | Left/Right: Adjust | - / B: Save", { 100, 100, 100, 255 }, boxX + 30, boxY + 238);
+		}
+
 		SDL_RenderPresent(gRenderer);
-
-
 	}
-	
-	
 
-	//Free resources and close SDL
-#ifdef __SWITCH__
-	socketExit();
-	romfsExit();
-#endif // SWITCH
-
-
-	
 	close();
 
-	return 0;
+#ifdef __SWITCH__
+	romfsExit();
+#endif
 
+	return 0;
 }
