@@ -19,14 +19,11 @@ Install the application by copying the file to `sdmc:/switch/CuteManga/CuteManga
 
 ---
 ## Sponsor / 赞助支持
-
 If this Switch 2 port makes reading manga on your console smoother, feel free to buy me a coffee!  
 如果这个 Switch 2 移植版对你有帮助，欢迎请作者喝杯咖啡支持后续维护与功能更新：
 
 Binance Pay 
-<img width="1392" height="1815" alt="binance" src="https://github.com/user-attachments/assets/17ed714b-c475-4478-87fd-7d47647f75ba" />
+<img width="662" height="414" alt="binance" src="https://github.com/user-attachments/assets/d0b5e15a-bf22-4063-a081-859d3b41dfe1" />
 
-*<img width="103" height="104" alt="usdt" src="https://github.com/user-attachments/assets/128ef084-de5f-4bf4-8e04-ffadfa89eb40" />
+<img width="103" height="104" alt="usdt" src="https://github.com/user-attachments/assets/128ef084-de5f-4bf4-8e04-ffadfa89eb40" />
  **USDT (BEP20): 0x9d15f3ee21aef2989314afe559db9156064da27b
-
-> Please double-check the network ( `BEP20`) before transferring.  
